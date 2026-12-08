@@ -49,7 +49,8 @@ Create a `mos.json` file with contents:
   "appRepository": "<your-organization-id>",
   "id": "my-app",
   "name": "My App",
-  "version": "0.0.1"
+  "version": "0.0.1",
+  "shortDescription": "What my app does."
 }
 ```
 
@@ -60,7 +61,7 @@ The following fields are supported in app configuration:
 | `id`                        | `string`   |      Yes | Unique app identifier.                                                             |
 | `appRepository`             | `string`   |       No | 'public' for apps installable by any organization, or the ID of your organization. |
 | `name`                      | `string`   |      Yes | Human-readable app name.                                                           |
-| `version`                   | `string`   |      Yes | App version string.                                                                |
+| `version`                   | `string`   |      Yes | App version, in the format `x.y.z`.                                                |
 | `shortDescription`          | `string`   |      Yes | Short summary shown in app listings.                                               |
 | `longDescriptionParagraphs` | `string[]` |       No | Longer description content split into paragraphs.                                  |
 | `iconSvg`                   | `string`   |       No | SVG markup or reference for the app icon.                                          |
@@ -69,8 +70,10 @@ The following fields are supported in app configuration:
 | `installScript`             | `string`   |       No | Path to the install script (default `./src/install.ts`).                           |
 | `configureScript`           | `string`   |       No | Path to the configure script (default `./src/configure.ts`).                       |
 | `workflowsDirectory`        | `string`   |       No | Directory containing workflow definitions. Defaults to `./workflows`.              |
-| `installJsonSchema`         | `object`   |       No | JSON Schema for install-time inputs.                                               |
+| `installJsonSchema`         | `object`   |       No | JSON Schema for install-time inputs, or a path to a JSON file containing it.       |
+| `installUiSchema`           | `object`   |       No | [UI Schema](https://rjsf-team.github.io/react-jsonschema-form/docs/api-reference/uiSchema/) for the install form. |
 | `configureJsonSchema`       | `object`   |       No | JSON Schema for environment-specific configuration inputs.                         |
+| `configureUiSchema`         | `object`   |       No | [UI Schema](https://rjsf-team.github.io/react-jsonschema-form/docs/api-reference/uiSchema/) for the configuration form. |
 
 ### Generate Typescript Definitions
 
@@ -109,7 +112,7 @@ To provide the capability to have different setups in different environments, pr
 
 The location of this script is specified as 'installScript' in mos.json, or defaults to `./src/install.ts`.
 
-Create an install script that with contents:
+Create an install script with contents:
 
 ```typescript
 import type { InstallScript } from "mos";
@@ -125,15 +128,17 @@ Optionally, you can write unit tests for your app scripts and workflows; an exam
 
 ### The Configure Script
 
-The configure script is an optional extra step that provides the capability to modify the app setup on a per-environment basis in the installing organization. If provided, the configure script receives inputs corresponding to 'configureJsonSchema' in mos.json. The installing organization will be given the option to provide values corresponding to this schema and attach them to different environments. The script outputs a sub-set of the 'MOS Configuration Format' (MCF), namely 'workflow variables'. These variables will be made available to the apps workflows at runtime and so can be used to modify the behaviour of the app in different environments, for example, sending data to a production or testing URL.
+The configure script is an optional extra step that provides the capability to modify the app setup on a per-environment basis in the installing organization. If provided, the configure script receives inputs corresponding to 'configureJsonSchema' in mos.json. The installing organization will be given the option to provide values corresponding to this schema and attach them to different environments. The script outputs a sub-set of the 'MOS Configuration Format' (MCF), namely 'workflow variables'. These variables will be made available to the app's workflows at runtime and so can be used to modify the behaviour of the app in different environments, for example, sending data to a production or testing URL.
 
 It is possible to omit the configure script while providing a `configureJsonSchema`. The installing organization will still be given the option to provide this configuration and attach it to their environments, but it will not have any effect on their 'webscale' (i.e., end user facing) workflows. The configuration will be made available to [tasks](#tasks).
 
 The location of this script is specified as 'configureScript' in mos.json, or defaults to `./src/configure.ts`.
 
 ```typescript
-const configure: ConfigureScript = (appConfig, installConfig) => {
-  return {};
+import type { ConfigureScript } from "mos";
+
+const configure: ConfigureScript = (appConfig) => {
+  return { workflowVariables: [] };
 };
 
 export default configure;
@@ -218,28 +223,57 @@ await utils.identity.setTraitGroup(
 
 #### Trait Description
 
-Traits can be 'described' to business users in the MonetizationOS console, to avoid the need for them to remember or copy the IDs of products or feature-flags in a third-party system when configuring plan provisioning. Traits can be described by a app Task that fetches the available concepts from a third-party system and stores them in the installing organization for use in the console.
+Traits can be 'described' to business users in the MonetizationOS console, to avoid the need for them to remember or copy the IDs of products or feature-flags in a third-party system when configuring plan provisioning. An app describes traits in one of two ways:
 
-See [the example task](#syncing-traits-from-a-third-party-system) for an example of how to describe traits in a task.
+- The install script returns a fixed set of trait groups, for example the tiers a reader can subscribe at.
+- An app Task fetches the available concepts from a third-party system and stores them in the installing organization. See [the example task](#syncing-traits-from-a-third-party-system).
+
+A trait group's key belongs to one or the other: a task cannot set a group the install script defines, and an install script cannot define a group a task already sets.
+
+Trait groups defined by the install script take the brands the app is installed against. A reinstall or update replaces them, so a trait the new version leaves out is deleted.
+
+```typescript
+import type { InstallScript } from "mos";
+
+const install: InstallScript = () => {
+  return {
+    traitGroups: [
+      {
+        groupKey: "subscription-tiers",
+        name: "Subscription tiers",
+        traits: [
+          { traitKey: "gold", name: "Gold", description: "All articles and newsletters" },
+          { traitKey: "silver", name: "Silver" },
+        ],
+      },
+    ],
+  };
+};
+
+export default install;
+```
 
 #### Trait-Plan Provisioning
 
-When the trait feature flag is enabled, traits can be selected on the Plans > Plan Assignments page of the MonetizationOS console. When a decision is made for a user, the traits that have previously been assigned to that user will be considered when evaluating which plans are provisioned, including any validity periods if specified.
+When the trait feature flag is enabled, traits can be selected in the Assignments card of a plan or an offer in the MonetizationOS console, and the Traits page lists the trait groups available to the organization. When a decision is made for a user, the traits that have previously been assigned to that user will be considered when evaluating which plans are provisioned, including any validity periods if specified.
 
 ### Ingest Workflows
 
 Ingest workflows are intended to be used by apps to receive webhooks from third-party systems, and can be used to assign traits to users, or perform other data operations, in response to events in those systems.
 
-Ingest workflows are conceptually similar to [endpoint workflows](https://docs.monetizationos.com/docs/api-reference/workflows/endpoint-workflows) in that they receive HTTP requests on a specified path and return an HTTP response. They key distinction is that ingest workflows are not particular to any one brand or environment, and are not part of the versioning and deployment lifecycle exposed to installing organizations. Ingest workflows can therefore be updated by the installing organization updating the app, without the need to deploy a new version of the workflow to each environment. The observability events for ingest workflows will also not show any particular brand, so segregating events relating to data ingest from normal decision events.
+Ingest workflows are conceptually similar to [endpoint workflows](https://docs.monetizationos.com/docs/api-reference/workflows/endpoint-workflows) in that they receive HTTP requests on a specified path and return an HTTP response. The key distinction is that ingest workflows are not particular to any one brand or environment, and are not part of the versioning and deployment lifecycle exposed to installing organizations. Ingest workflows can therefore be updated by the installing organization updating the app, without the need to deploy a new version of the workflow to each environment. The observability events for ingest workflows will also not show any particular brand, so segregating events relating to data ingest from normal decision events.
 
 An example ingest workflow, which fetches 'active subscriptions' from a third-party system and assigns traits to users, is shown below:
 
 ```typescript
 import type { IngestWorkflow } from "mos:workflow";
 
+// Dates are Unix timestamps in milliseconds
+type Subscription = { productId: string; startDate: number; endDate: number };
+
 const ingestWorkflow: IngestWorkflow = async ({ utils, request, env }) => {
   try {
-    // Verify webhook payload using platform-dependant method, for example a signature in the request headers
+    // Verify webhook payload using platform-dependent method, for example a signature in the request headers
 
     // Parse webhook payload
     const { customerId } = await request.json();
@@ -248,7 +282,7 @@ const ingestWorkflow: IngestWorkflow = async ({ utils, request, env }) => {
     }
 
     // Get all active subscriptions for the customer
-    const subscriptions = await (
+    const subscriptions: Subscription[] = await (
       await fetch(
         `https://my-system.com/api/customers/${customerId}/subscriptions`,
       )
@@ -356,11 +390,17 @@ A configuration-scoped task that fetches a list of payment plans from a third-pa
 ```typescript
 import type { AppTaskWorkflow } from "mos:workflow";
 
+type PaymentPlan = { id: string; name: string; price: string; frequency: string };
+
 const taskWorkflow: AppTaskWorkflow = async ({ appConfig, utils }) => {
+  // Configuration-scoped tasks always receive appConfig
+  if (!appConfig) {
+    throw new Error("Run this task against a configuration");
+  }
   const response = await fetch(
     `https://my-system.com/api/account/${appConfig.accountId}/payment-plans`,
   );
-  const paymentPlans = await response.json();
+  const paymentPlans: PaymentPlan[] = await response.json();
 
   await utils.traits.setTraitGroup(
     `payment-plans-${appConfig.accountId}`,
@@ -386,8 +426,14 @@ Using steps ensures that if the task fails part-way through, it can be resumed f
 ```typescript
 import type { AppTaskWorkflow } from "mos:workflow";
 
+type PaymentPlan = { id: string; name: string; price: string; frequency: string };
+
 const taskWorkflow: AppTaskWorkflow = async ({ appConfig, task, utils }) => {
-  const { items: paymentPlans } = await task.stepWhile(
+  // Configuration-scoped tasks always receive appConfig
+  if (!appConfig) {
+    throw new Error("Run this task against a configuration");
+  }
+  const { items: paymentPlans } = await task.stepWhile<PaymentPlan>(
     "plan-fetch",
     async ({ iteration }) => {
       const response = await fetch(
